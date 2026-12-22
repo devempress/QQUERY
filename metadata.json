@@ -1,0 +1,6 @@
+{
+  "name": "QQUERY",
+  "description": "AI-powered sales management and multi-channel customer engagement platform. Capture enquiries, track social comments, manage CRM leads, automate follow-ups, and close deals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

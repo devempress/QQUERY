@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy: #101C35;
+  --color-navy-soft: #1B2B4B;
+  --color-electric: #477BFF;
+  --color-electric-hover: #3567E8;
+  --color-ice: #EAF0FF;
+  --color-ice-subtle: #F5F8FF;
+  --color-canvas: #FFFFFF;
+  --color-surface: #F8FAFD;
+  --color-line: #E2E8F0;
+  --color-line-subtle: #EEF2F7;
+  --color-ink-muted: #5B677E;
+
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    color: #101C35;
+    background-color: #FFFFFF;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    &:focus-visible {
+      outline: 2px solid #477BFF;
+      outline-offset: 2px;
+    }
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle slim scrollbars for split inbox panes and Kanban lanes */
+.q-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.q-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.q-scroll::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 999px;
+}
+
+.q-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}

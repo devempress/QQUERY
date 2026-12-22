@@ -1,0 +1,412 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global primitive helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isValidString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+    function isBoundedStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 100));
+    }
+
+    // RBAC membership lookups (Master Gate on parent workspace)
+    function memberPath(wid, uid) {
+      return /databases/$(database)/documents/workspaces/$(wid)/members/$(uid);
+    }
+    function isMember(wid) {
+      return isVerified() && exists(memberPath(wid, request.auth.uid));
+    }
+    function getMemberRole(wid) {
+      return get(memberPath(wid, request.auth.uid)).data.role;
+    }
+    function isOwnerOrAdmin(wid) {
+      return isMember(wid) && getMemberRole(wid) in ['owner', 'admin'];
+    }
+    function isManagerOrAbove(wid) {
+      return isMember(wid) && getMemberRole(wid) in ['owner', 'admin', 'sales_manager'];
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(d) {
+      return d.keys().hasAll(['uid', 'fullName', 'email', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'fullName', 'email', 'activeWorkspaceId', 'avatarUrl', 'phone', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && isNonEmptyString(d.fullName, 120)
+        && isNonEmptyString(d.email, 160)
+        && (!('activeWorkspaceId' in d) || d.activeWorkspaceId == '' || isValidId(d.activeWorkspaceId))
+        && (!('avatarUrl' in d) || isValidString(d.avatarUrl, 500))
+        && (!('phone' in d) || isValidString(d.phone, 40))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(d) {
+      return d.keys().hasAll(['ownerId', 'businessName', 'businessEmail', 'industry', 'country', 'currency', 'onboardingCompleted', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['ownerId', 'businessName', 'businessEmail', 'businessPhone', 'industry', 'country', 'website', 'employeeCount', 'mainChannels', 'monthlyEnquiryVolume', 'primarySalesChallenge', 'currency', 'intentKeywords', 'onboardingCompleted', 'createdAt', 'updatedAt'])
+        && isValidId(d.ownerId)
+        && isNonEmptyString(d.businessName, 140)
+        && isNonEmptyString(d.businessEmail, 160)
+        && (!('businessPhone' in d) || isValidString(d.businessPhone, 40))
+        && isNonEmptyString(d.industry, 80)
+        && isNonEmptyString(d.country, 80)
+        && (!('website' in d) || isValidString(d.website, 300))
+        && (!('employeeCount' in d) || isValidString(d.employeeCount, 40))
+        && (!('mainChannels' in d) || isBoundedStringArray(d.mainChannels, 20))
+        && (!('monthlyEnquiryVolume' in d) || isValidString(d.monthlyEnquiryVolume, 60))
+        && (!('primarySalesChallenge' in d) || isValidString(d.primarySalesChallenge, 300))
+        && d.currency in ['NGN', 'USD', 'GBP', 'EUR']
+        && (!('intentKeywords' in d) || isBoundedStringArray(d.intentKeywords, 50))
+        && d.onboardingCompleted is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMember(d) {
+      return d.keys().hasAll(['uid', 'fullName', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'fullName', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && isNonEmptyString(d.fullName, 120)
+        && isNonEmptyString(d.email, 160)
+        && d.role in ['owner', 'admin', 'sales_manager', 'sales_rep']
+        && d.status in ['active', 'invited']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(d, wid) {
+      return d.keys().hasAll(['workspaceId', 'fullName', 'sourcePlatform', 'leadStatus', 'estimatedValue', 'consentOptIn', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['workspaceId', 'fullName', 'phone', 'email', 'company', 'location', 'sourcePlatform', 'leadStatus', 'assignedRepId', 'estimatedValue', 'tags', 'consentOptIn', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.workspaceId == wid
+        && isNonEmptyString(d.fullName, 140)
+        && (!('phone' in d) || isValidString(d.phone, 40))
+        && (!('email' in d) || isValidString(d.email, 160))
+        && (!('company' in d) || isValidString(d.company, 140))
+        && (!('location' in d) || isValidString(d.location, 120))
+        && isNonEmptyString(d.sourcePlatform, 60)
+        && isNonEmptyString(d.leadStatus, 60)
+        && (!('assignedRepId' in d) || isValidString(d.assignedRepId, 128))
+        && d.estimatedValue is number && d.estimatedValue >= 0
+        && (!('tags' in d) || isBoundedStringArray(d.tags, 20))
+        && d.consentOptIn is bool
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidEnquiry(d, wid) {
+      return d.keys().hasAll(['workspaceId', 'customerName', 'platform', 'interactionType', 'content', 'priority', 'responseStatus', 'isUnread', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['workspaceId', 'customerId', 'customerName', 'platform', 'interactionType', 'content', 'priority', 'responseStatus', 'isUnread', 'intentCategory', 'assignedRepId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.workspaceId == wid
+        && (!('customerId' in d) || isValidString(d.customerId, 128))
+        && isNonEmptyString(d.customerName, 140)
+        && isNonEmptyString(d.platform, 60)
+        && d.interactionType in ['dm', 'comment', 'email', 'website_form', 'website_chat', 'whatsapp', 'question', 'mention']
+        && isNonEmptyString(d.content, 4000)
+        && d.priority in ['high', 'medium', 'low']
+        && d.responseStatus in ['unanswered', 'replied', 'pending_followup', 'archived', 'dismissed']
+        && d.isUnread is bool
+        && (!('intentCategory' in d) || isValidString(d.intentCategory, 80))
+        && (!('assignedRepId' in d) || isValidString(d.assignedRepId, 128))
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidEnquiryMessage(d) {
+      return d.keys().hasAll(['senderType', 'senderName', 'body', 'createdBy', 'createdAt'])
+        && d.keys().hasOnly(['senderType', 'senderName', 'body', 'createdBy', 'createdAt'])
+        && d.senderType in ['customer', 'agent', 'system']
+        && isNonEmptyString(d.senderName, 140)
+        && isNonEmptyString(d.body, 4000)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidLead(d, wid) {
+      return d.keys().hasAll(['workspaceId', 'customerName', 'source', 'summary', 'stage', 'priority', 'estimatedValue', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['workspaceId', 'customerId', 'customerName', 'source', 'summary', 'stage', 'priority', 'estimatedValue', 'aiScore', 'aiTemperature', 'assignedRepId', 'lostReason', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.workspaceId == wid
+        && (!('customerId' in d) || isValidString(d.customerId, 128))
+        && isNonEmptyString(d.customerName, 140)
+        && isNonEmptyString(d.source, 60)
+        && isNonEmptyString(d.summary, 1000)
+        && isNonEmptyString(d.stage, 80)
+        && d.priority in ['high', 'medium', 'low']
+        && d.estimatedValue is number && d.estimatedValue >= 0
+        && (!('aiScore' in d) || (d.aiScore is number && d.aiScore >= 0 && d.aiScore <= 100))
+        && (!('aiTemperature' in d) || d.aiTemperature in ['hot', 'warm', 'cold'])
+        && (!('assignedRepId' in d) || isValidString(d.assignedRepId, 128))
+        && (!('lostReason' in d) || isValidString(d.lostReason, 500))
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTask(d, wid) {
+      return d.keys().hasAll(['workspaceId', 'title', 'completed', 'dueDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['workspaceId', 'title', 'description', 'completed', 'dueDate', 'assignedRepId', 'linkedLeadId', 'linkedCustomerId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.workspaceId == wid
+        && isNonEmptyString(d.title, 200)
+        && (!('description' in d) || isValidString(d.description, 1000))
+        && d.completed is bool
+        && isNonEmptyString(d.dueDate, 64)
+        && (!('assignedRepId' in d) || isValidString(d.assignedRepId, 128))
+        && (!('linkedLeadId' in d) || isValidString(d.linkedLeadId, 128))
+        && (!('linkedCustomerId' in d) || isValidString(d.linkedCustomerId, 128))
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAutomation(d, wid) {
+      return d.keys().hasAll(['workspaceId', 'name', 'trigger', 'action', 'requiresApproval', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['workspaceId', 'name', 'trigger', 'action', 'delay', 'channel', 'requiresApproval', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.workspaceId == wid
+        && isNonEmptyString(d.name, 160)
+        && isNonEmptyString(d.trigger, 120)
+        && isNonEmptyString(d.action, 240)
+        && (!('delay' in d) || isValidString(d.delay, 80))
+        && (!('channel' in d) || isValidString(d.channel, 60))
+        && d.requiresApproval is bool
+        && d.active is bool
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(d, wid) {
+      return d.keys().hasAll(['workspaceId', 'actorUid', 'action', 'createdAt'])
+        && d.keys().hasOnly(['workspaceId', 'actorUid', 'action', 'target', 'createdAt'])
+        && d.workspaceId == wid
+        && d.actorUid == request.auth.uid
+        && isNonEmptyString(d.action, 120)
+        && (!('target' in d) || isValidString(d.target, 200))
+        && d.createdAt == request.time;
+    }
+
+    // 1. User Profiles (PII strictly owner-only)
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isVerified() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'activeWorkspaceId', 'avatarUrl', 'phone', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 2. Workspaces (Multi-tenant root)
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (isMember(workspaceId) || (isVerified() && existing().ownerId == request.auth.uid));
+      allow create: if isVerified() && isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && isOwnerOrAdmin(workspaceId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'businessName', 'businessEmail', 'businessPhone', 'industry', 'country',
+          'website', 'employeeCount', 'mainChannels', 'monthlyEnquiryVolume',
+          'primarySalesChallenge', 'currency', 'intentKeywords', 'onboardingCompleted', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // 3. Members (RBAC roster)
+      match /members/{memberId} {
+        allow get: if isValidId(workspaceId) && isValidId(memberId) && (isMember(workspaceId) || (isVerified() && memberId == request.auth.uid));
+        allow list: if isMember(workspaceId);
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(memberId)
+          && isValidMember(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (memberId == request.auth.uid && incoming().uid == request.auth.uid && incoming().role == 'owner' && getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid)
+            || (isOwnerOrAdmin(workspaceId) && incoming().role != 'owner')
+          );
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(memberId)
+          && isValidMember(incoming())
+          && isOwnerOrAdmin(workspaceId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'status', 'updatedAt'])
+          && (existing().role != 'owner' || incoming().role == 'owner');
+        allow delete: if isValidId(workspaceId) && isValidId(memberId) && isOwnerOrAdmin(workspaceId) && existing().role != 'owner';
+      }
+
+      // 4. Customers (CRM)
+      match /customers/{customerId} {
+        allow get: if isValidId(workspaceId) && isValidId(customerId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(customerId)
+          && isValidCustomer(incoming(), workspaceId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(customerId)
+          && isValidCustomer(incoming(), workspaceId)
+          && isMember(workspaceId)
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'phone', 'email', 'company', 'location', 'sourcePlatform',
+            'leadStatus', 'assignedRepId', 'estimatedValue', 'tags', 'consentOptIn', 'updatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(customerId) && isManagerOrAbove(workspaceId);
+      }
+
+      // 5. Enquiries & Social Comments
+      match /enquiries/{enquiryId} {
+        allow get: if isValidId(workspaceId) && isValidId(enquiryId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(enquiryId)
+          && isValidEnquiry(incoming(), workspaceId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(enquiryId)
+          && isValidEnquiry(incoming(), workspaceId)
+          && isMember(workspaceId)
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerId', 'priority', 'responseStatus', 'isUnread', 'intentCategory', 'assignedRepId', 'updatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(enquiryId) && isOwnerOrAdmin(workspaceId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(workspaceId) && isValidId(enquiryId) && isValidId(messageId) && isMember(workspaceId);
+          allow list: if isMember(workspaceId);
+          allow create: if isVerified() && isValidId(workspaceId) && isValidId(enquiryId) && isValidId(messageId)
+            && isValidEnquiryMessage(incoming())
+            && incoming().createdBy == request.auth.uid
+            && incoming().createdAt == request.time
+            && isMember(workspaceId);
+          allow update: if false;
+          allow delete: if false;
+        }
+      }
+
+      // 6. Leads & Pipeline
+      match /leads/{leadId} {
+        allow get: if isValidId(workspaceId) && isValidId(leadId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(leadId)
+          && isValidLead(incoming(), workspaceId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(leadId)
+          && isValidLead(incoming(), workspaceId)
+          && isMember(workspaceId)
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerId', 'summary', 'stage', 'priority', 'estimatedValue',
+            'aiScore', 'aiTemperature', 'assignedRepId', 'lostReason', 'updatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(leadId) && isManagerOrAbove(workspaceId);
+      }
+
+      // 7. Follow-up Tasks
+      match /tasks/{taskId} {
+        allow get: if isValidId(workspaceId) && isValidId(taskId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(taskId)
+          && isValidTask(incoming(), workspaceId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(taskId)
+          && isValidTask(incoming(), workspaceId)
+          && isMember(workspaceId)
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'completed', 'dueDate', 'assignedRepId', 'linkedLeadId', 'linkedCustomerId', 'updatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(taskId) && (isManagerOrAbove(workspaceId) || existing().createdBy == request.auth.uid);
+      }
+
+      // 8. Automations
+      match /automations/{automationId} {
+        allow get: if isValidId(workspaceId) && isValidId(automationId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(automationId)
+          && isValidAutomation(incoming(), workspaceId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isManagerOrAbove(workspaceId);
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(automationId)
+          && isValidAutomation(incoming(), workspaceId)
+          && isManagerOrAbove(workspaceId)
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'trigger', 'action', 'delay', 'channel', 'requiresApproval', 'active', 'updatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(automationId) && isOwnerOrAdmin(workspaceId);
+      }
+
+      // 9. Immutable Audit Logs
+      match /auditLogs/{logId} {
+        allow get: if isValidId(workspaceId) && isValidId(logId) && isOwnerOrAdmin(workspaceId);
+        allow list: if isOwnerOrAdmin(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(logId)
+          && isValidAuditLog(incoming(), workspaceId)
+          && isMember(workspaceId);
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}
